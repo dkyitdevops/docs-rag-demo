@@ -4,6 +4,7 @@
 разошлось — значит кто-то поправил число руками либо забыл перегенерировать
 после правки scripts/question_bank.py."""
 
+import re
 from pathlib import Path
 
 from rag.embeddings import TfidfEmbedder, _stemmer, _tokenize
@@ -36,10 +37,26 @@ def test_readme_calibration_block_matches_live_measurement():
 
 
 # Числа, процитированные в README прозой, — вне блока между маркерами, и
-# сами по себе не перегенерируются. Тест держит их на месте: разошлись —
-# правь README, а не эти значения.
+# сами по себе не перегенерируются. Тест держит их с обеих сторон: сверяет
+# факт с кодом и он же вычитывает число из текста README, иначе пин ловит
+# только правку кода, а правка README проходит молча.
+def _readme_number(pattern: str) -> float:
+    match = re.search(pattern, README.read_text(encoding="utf-8"))
+    assert match, f"в README больше нет строки по шаблону {pattern!r}"
+    return float(match.group(1).replace(",", "."))
+
+
 def test_readme_prose_numbers_hold():
     store, embedder = _build_index()
+
+    assert _readme_number(r"Словарь трёх demo-документов — (\d+) стебля") == 173
+    assert _readme_number(r"максимальным idf в корпусе \(([\d.]+)\)") == 2.39
+    assert _readme_number(r"«Год» с idf ([\d.]+)") == 1.47
+    assert _readme_number(r"company_overview\.md на (\d+) токенов") == 80
+    assert _readme_number(r"чанк pdf на (\d+) токена") == 33
+    assert _readme_number(r"ежегодный отпуск\?» даёт ([\d.]+)") == 0.3861
+    assert _readme_number(r"«отпуcк» — ([\d.]+)") == 0.1294
+    assert _readme_number(r"ежегодный отдых\?»\) — ([\d.]+)") == 0.0767
 
     assert len(embedder.vocabulary) == 173  # «словарь трёх demo-документов»
 

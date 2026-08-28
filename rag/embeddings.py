@@ -27,22 +27,18 @@ encode() возвращает разрежённое представление 
 ту же форму, что документ.
 """
 
+import hashlib
 import math
 import re
 from abc import ABC, abstractmethod
 from collections import Counter
+from importlib.metadata import version
 
 import numpy as np
 import snowballstemmer
 
 _TOKEN_RE = re.compile(r"\w+", re.UNICODE)
 _stemmer = snowballstemmer.stemmer("russian")
-
-# Отпечаток токенизации. Словарь в state() состоит из того, что вернул
-# _tokenize; поменялись правила — старый индекс с новым запросом несовместим,
-# хотя класс эмбеддера тот же самый и проверка embedder_kind это пропускает.
-# Менять значение при любой правке _tokenize, _STOPWORDS или стеммера.
-TOKENIZER_ID = "ru-snowball-stopword-stems-v1"
 
 # Служебные слова и местоимения без различительной силы для поиска: без
 # фильтра они всё равно попадают в словарь с idf почти как у редкого слова
@@ -72,6 +68,20 @@ _STOPWORDS = {
 # максимальный idf в штрафе за незнакомые слова — нулевая информативность
 # весит больше всего остального в вопросе.
 _STOPWORD_STEMS = frozenset(_stemmer.stemWords(sorted(_STOPWORDS)))
+
+# Отпечаток токенизации. Словарь в state() состоит из того, что вернул
+# _tokenize; поменялись правила — старый индекс с новым запросом несовместим,
+# хотя класс эмбеддера тот же самый и проверка embedder_kind это пропускает.
+# Отпечаток считается из того, что на токенизацию влияет, а не вписан руками:
+# иначе правка _STOPWORDS оставляет его прежним, и три настоящих вопроса молча
+# превращаются в отказ. Тело самого _tokenize сюда не входит — правку его
+# логики (порог длины слова, регистр) по-прежнему приходится помнить.
+TOKENIZER_ID = "ru-snowball-v2-" + hashlib.blake2b(
+    "\x00".join(
+        [_TOKEN_RE.pattern, version("snowballstemmer"), *sorted(_STOPWORD_STEMS)]
+    ).encode(),
+    digest_size=6,
+).hexdigest()
 
 
 def _tokenize(text: str) -> list[str]:
