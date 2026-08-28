@@ -1,6 +1,6 @@
 from pathlib import Path
 
-import numpy as np
+import pytest
 
 from rag.embeddings import TfidfEmbedder
 from rag.ingest import load_documents
@@ -18,15 +18,16 @@ def _build_index():
     return chunks, embedder, vectors
 
 
-def test_query_matches_the_right_document_first():
+def test_query_matches_the_right_document_first(tmp_path):
     chunks, embedder, vectors = _build_index()
 
-    query_vec = embedder.encode(["Сколько дней составляет отпуск?"])[0]
-    scored = sorted(
-        zip(chunks, vectors, strict=True), key=lambda pair: -float(np.dot(query_vec, pair[1]))
-    )
+    store = ChunkStore(tmp_path / "store.sqlite3")
+    store.add(chunks, vectors)
 
-    assert scored[0][0].source == "hr_policy.docx"
+    query_vec = embedder.encode(["Сколько дней составляет отпуск?"])[0]
+    results = store.search(query_vec, k=1)
+
+    assert results[0][0].source == "hr_policy.docx"
 
 
 def test_vectors_survive_reopening_the_store(tmp_path):
@@ -43,3 +44,15 @@ def test_vectors_survive_reopening_the_store(tmp_path):
 
     assert results
     assert results[0][0].source == "hr_policy.docx"
+
+
+def test_incompatible_vector_dimension_is_rejected(tmp_path):
+    chunks, embedder, vectors = _build_index()
+    store = ChunkStore(tmp_path / "store.sqlite3")
+    store.add(chunks, vectors, dim=50)
+
+    with pytest.raises(ValueError):
+        store.add(chunks, vectors, dim=999)
+
+    with pytest.raises(ValueError):
+        store.search({0: 1.0}, dim=999)
