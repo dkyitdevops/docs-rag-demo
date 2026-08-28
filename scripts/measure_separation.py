@@ -24,6 +24,10 @@ from scripts.question_bank import OFF_TOPIC_QUESTIONS, RELEVANT_QUESTIONS
 SAMPLE_DOCS = Path(__file__).resolve().parent.parent / "sample_docs"
 README = Path(__file__).resolve().parent.parent / "README.md"
 
+# Свип порога: показывает, что дело не в значении MIN_SCORE. Диапазон взят
+# вокруг текущего порога, шире области, где вообще имеет смысл его двигать.
+SWEEP = [0.08, 0.10, 0.12, 0.15, 0.20]
+
 START_MARKER = "<!-- CALIBRATION:START -->"
 END_MARKER = "<!-- CALIBRATION:END -->"
 
@@ -60,13 +64,26 @@ def measure() -> dict:
 
     false_positives = [(q, s) for q, s in off_topic if s >= MIN_SCORE]
     false_negatives = [(q, s) for q, s in relevant if s < MIN_SCORE]
+    max_off_topic = off_topic[0][1] if off_topic else 0.0
 
     return {
         "min_score": MIN_SCORE,
         "off_topic_total": len(off_topic),
         "relevant_total": len(relevant),
-        "max_off_topic_score": off_topic[0][1] if off_topic else 0.0,
+        "max_off_topic_score": max_off_topic,
         "min_relevant_score": relevant[0][1] if relevant else 0.0,
+        # насколько перекрываются диапазоны: сколько настоящих вопросов
+        # набирает меньше, чем лучшая протечка. Это и есть предел, который
+        # порогом не двигается — его видно только рядом с числом протечек
+        "relevant_below_max_off_topic": sum(1 for _, s in relevant if s < max_off_topic),
+        "sweep": [
+            (
+                thr,
+                sum(1 for _, s in off_topic if s >= thr),
+                sum(1 for _, s in relevant if s < thr),
+            )
+            for thr in SWEEP
+        ],
         "false_positives": false_positives,
         "false_negatives": false_negatives,
     }
@@ -97,8 +114,21 @@ def render_markdown(data: dict) -> str:
         f" {len(data['false_negatives'])} из {data['relevant_total']} |",
         f"| Максимум скора офтопика | {data['max_off_topic_score']:.4f} |",
         f"| Минимум скора реального вопроса | {data['min_relevant_score']:.4f} |",
+        f"| Реальных вопросов ниже максимума офтопика |"
+        f" {data['relevant_below_max_off_topic']} из {data['relevant_total']} |",
         "",
     ]
+
+    lines.append("Тот же прогон при других порогах — протечки и ложные отказы меняются"
+                 " местами, полного разделения нет ни при одном:")
+    lines.append("")
+    lines.append("| `MIN_SCORE` | Протечек | Ложных отказов | Верно из "
+                 f"{total} |")
+    lines.append("|---|---|---|---|")
+    for thr, fp, fn in data["sweep"]:
+        mark = " (текущий)" if thr == data["min_score"] else ""
+        lines.append(f"| {thr:.2f}{mark} | {fp} | {fn} | {total - fp - fn} |")
+    lines.append("")
 
     if data["false_positives"]:
         lines.append("Офтопик-вопросы, прошедшие порог (лексически совпали с корпусом словами,"
