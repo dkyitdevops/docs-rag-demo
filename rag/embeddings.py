@@ -3,14 +3,15 @@
 TfidfEmbedder — лексический поиск (совпадение слов, взвешенное по редкости),
 а не семантические вектора: он не понимает синонимов и смысла, только буквы.
 Реализация ниже нужна, чтобы демо работало полностью офлайн и без ключей.
-Протокол Embedder — единственная точка контракта: fit/encode для поиска,
-state/load_state для персистентности между процессами (ingest пишет в
-ChunkStore, ask читает оттуда же). У state/load_state есть пустая реализация
-по умолчанию — эмбеддер без локального состояния (например, вызывающий
-внешний API по стабильному идентификатору модели) может её не переопределять.
+Embedder — абстрактный базовый класс, единственная точка контракта: fit/encode
+обязательны (нет реализации — класс не инстанцируется, TypeError на месте
+объявления, а не тихий None или AttributeError при первом вызове), state/
+load_state — персистентность между процессами (ingest пишет в ChunkStore,
+ask читает оттуда же) с пустой реализацией по умолчанию, унаследованной
+любым подклассом.
 Заменить TfidfEmbedder на векторного провайдера (OpenAI, Voyage, локальную
 модель) — одна правка: rag/cli.py:make_embedder(). Остальной код (store,
-answer) работает с эмбеддером только через этот протокол.
+answer) работает с эмбеддером только через этот класс.
 
 encode() возвращает разрежённое представление — список словарей
 {индекс_термина: вес} — а не плотную матрицу (тексты × словарь). На большом
@@ -22,8 +23,8 @@ encode() возвращает разрежённое представление 
 
 import math
 import re
+from abc import ABC, abstractmethod
 from collections import Counter
-from typing import Protocol
 
 import numpy as np
 
@@ -55,15 +56,18 @@ def _tokenize(text: str) -> list[str]:
     return [t for t in _TOKEN_RE.findall(text.lower()) if len(t) > 1 and t not in _STOPWORDS]
 
 
-class Embedder(Protocol):
+class Embedder(ABC):
+    @abstractmethod
     def fit(self, corpus: list[str]) -> None: ...
+
+    @abstractmethod
     def encode(self, texts: list[str]) -> list[dict[int, float]]: ...
 
     def state(self) -> dict:
         """Состояние для сохранения в ChunkStore между процессами."""
         return {}
 
-    def load_state(self, data: dict) -> None:
+    def load_state(self, data: dict) -> None:  # noqa: B027 — пустая реализация нужна как есть
         """Восстановление состояния, сохранённого state()."""
 
 
