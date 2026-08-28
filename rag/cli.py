@@ -9,14 +9,26 @@ from pathlib import Path
 from dotenv import load_dotenv
 
 from rag.answer import answer
-from rag.embeddings import TfidfEmbedder
+from rag.embeddings import Embedder, TfidfEmbedder
 from rag.ingest import IngestError, load_documents
 from rag.llm import AnthropicLLM
-from rag.store import ChunkStore
+from rag.store import ChunkStore, looks_like_chunk_store
 
 load_dotenv()
 
 DEFAULT_STORE = Path("rag_store.sqlite3")
+
+
+def make_embedder() -> Embedder:
+    """Единственная точка конструирования эмбеддера. Чтобы перейти на
+    векторного провайдера — поменять только эту функцию, и ingest, и ask
+    подхватят новую реализацию через протокол Embedder."""
+    return TfidfEmbedder()
+
+
+def _vector_dim(vectors: list[dict[int, float]]) -> int:
+    indices = [i for vec in vectors for i in vec]
+    return max(indices) + 1 if indices else 0
 
 
 def _ingest(args: argparse.Namespace) -> int:
@@ -30,16 +42,25 @@ def _ingest(args: argparse.Namespace) -> int:
         print("В каталоге не найдено ни одного поддерживаемого документа (.md, .docx, .pdf)")
         return 1
 
-    embedder = TfidfEmbedder()
+    embedder = make_embedder()
     texts = [chunk.text for chunk in chunks]
     embedder.fit(texts)
     vectors = embedder.encode(texts)
 
     store_path = Path(args.store)
-    store_path.unlink(missing_ok=True)
+    if store_path.exists():
+        if not looks_like_chunk_store(store_path):
+            print(
+                f"{store_path} уже существует и не похож на хранилище rag — не трогаю его",
+                file=sys.stderr,
+            )
+            return 1
+        store_path.unlink()
+        print(f"Предыдущий индекс в {store_path} удалён, строю заново")
+
     store = ChunkStore(store_path)
-    store.add(chunks, vectors)
-    store.set_meta("embedder", json.dumps(embedder.to_dict()))
+    store.add(chunks, vectors, dim=_vector_dim(vectors))
+    store.set_meta("embedder", json.dumps(embedder.state()))
     store.close()
 
     sources = {chunk.source for chunk in chunks}
@@ -64,7 +85,8 @@ def _ask(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return 1
-    embedder = TfidfEmbedder.from_dict(json.loads(meta))
+    embedder = make_embedder()
+    embedder.load_state(json.loads(meta))
 
     api_key = os.environ.get("ANTHROPIC_API_KEY")
     if api_key:
