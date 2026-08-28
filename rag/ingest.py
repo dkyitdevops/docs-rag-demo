@@ -104,6 +104,9 @@ def load_documents(
             raise
         except Exception as e:
             # битый md (не utf-8), битый pdf/docx (повреждённый архив/поток) —
-            # любая ошибка парсинга становится IngestError, а не падением наружу
+            # любая ошибка парсинга становится IngestError, а не падением наружу.
+            # Полный traceback уходит в лог — иначе баг в самом ридере
+            # неотличим от честно битого файла заказчика.
+            logger.exception("ошибка чтения %s", path.name)
             raise IngestError(f"не удалось прочитать {path.name}: {e}") from e
     return chunks
