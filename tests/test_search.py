@@ -1,7 +1,5 @@
 from pathlib import Path
 
-import pytest
-
 from rag.embeddings import TfidfEmbedder
 from rag.ingest import load_documents
 from rag.store import ChunkStore, looks_like_chunk_store
@@ -44,18 +42,6 @@ def test_vectors_survive_reopening_the_store(tmp_path):
 
     assert results
     assert results[0][0].source == "hr_policy.docx"
-
-
-def test_incompatible_vector_dimension_is_rejected(tmp_path):
-    chunks, embedder, vectors = _build_index()
-    store = ChunkStore(tmp_path / "store.sqlite3")
-    store.add(chunks, vectors, dim=50)
-
-    with pytest.raises(ValueError):
-        store.add(chunks, vectors, dim=999)
-
-    with pytest.raises(ValueError):
-        store.search({0: 1.0}, dim=999)
 
 
 def test_looks_like_chunk_store_handles_special_characters_in_path(tmp_path):

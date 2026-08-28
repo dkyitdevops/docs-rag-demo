@@ -26,11 +26,6 @@ def make_embedder() -> Embedder:
     return TfidfEmbedder()
 
 
-def _vector_dim(vectors: list[dict[int, float]]) -> int:
-    indices = [i for vec in vectors for i in vec]
-    return max(indices) + 1 if indices else 0
-
-
 def _ingest(args: argparse.Namespace) -> int:
     try:
         chunks = load_documents(Path(args.root))
@@ -59,7 +54,7 @@ def _ingest(args: argparse.Namespace) -> int:
         print(f"Предыдущий индекс в {store_path} удалён, строю заново")
 
     store = ChunkStore(store_path)
-    store.add(chunks, vectors, dim=_vector_dim(vectors))
+    store.add(chunks, vectors)
     store.set_meta("embedder", json.dumps(embedder.state()))
     store.set_meta("embedder_kind", type(embedder).__qualname__)
     store.close()

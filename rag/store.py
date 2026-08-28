@@ -58,10 +58,7 @@ class ChunkStore:
         self._conn.executescript(_SCHEMA)
         self._conn.commit()
 
-    def add(
-        self, chunks: list[Chunk], vectors: list[dict[int, float]], *, dim: int | None = None
-    ) -> None:
-        self._check_dim(dim)
+    def add(self, chunks: list[Chunk], vectors: list[dict[int, float]]) -> None:
         rows = [
             (chunk.source, chunk.page, chunk.index, chunk.text, json.dumps(vector))
             for chunk, vector in zip(chunks, vectors, strict=True)
@@ -71,23 +68,8 @@ class ChunkStore:
             rows,
         )
         self._conn.commit()
-        if dim is not None:
-            self.set_meta("dim", str(dim))
 
-    def search(
-        self,
-        query_vec: dict[int, float],
-        k: int = 5,
-        *,
-        dim: int | None = None,
-        min_shared_terms: int = 0,
-    ) -> list[tuple[Chunk, float]]:
-        """min_shared_terms — сколько различных терминов запроса должны
-        совпасть с чанком, чтобы он вообще попал в результаты. Одно редкое
-        совпавшее слово — слабое доказательство релевантности (см. answer.py);
-        по умолчанию 0 — фильтр не применяется, ChunkStore сам по себе не
-        диктует политику отказа."""
-        self._check_dim(dim)
+    def search(self, query_vec: dict[int, float], k: int = 5) -> list[tuple[Chunk, float]]:
         query_sql = "SELECT source, page, chunk_index, text, vector FROM chunks"
         rows = self._conn.execute(query_sql).fetchall()
         if not rows:
@@ -96,24 +78,11 @@ class ChunkStore:
         scored = []
         for source, page, chunk_index, text, vector_json in rows:
             vector = json.loads(vector_json)
-            shared = sum(1 for term in query_vec if str(term) in vector)
-            if shared < min_shared_terms:
-                continue
             score = sum(w * vector.get(str(term), 0.0) for term, w in query_vec.items())
             scored.append((Chunk(text=text, source=source, page=page, index=chunk_index), score))
 
         scored.sort(key=lambda pair: pair[1], reverse=True)
         return scored[:k]
-
-    def _check_dim(self, dim: int | None) -> None:
-        if dim is None:
-            return
-        stored = self.get_meta("dim")
-        if stored is not None and int(stored) != dim:
-            raise ValueError(
-                f"хранилище построено эмбеддером размерности {stored}, "
-                f"а сейчас передана размерность {dim} — вектора несовместимы"
-            )
 
     def set_meta(self, key: str, value: str) -> None:
         self._conn.execute("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", (key, value))
