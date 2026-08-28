@@ -32,11 +32,14 @@ def looks_like_chunk_store(path: Path) -> bool:
 
     Открывает файл в режиме только для чтения (mode=ro) — если это не sqlite
     или чужая база без таблицы chunks, вернёт False и ничего не создаст и не
-    изменит в файле, даже случайно.
+    изменит в файле, даже случайно. Путь идёт через Path.as_uri(), а не
+    конкатенацией строки — иначе спецсимволы в имени файла (например, `?`)
+    ломают разбор sqlite URI.
     """
     try:
-        conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
-    except sqlite3.Error:
+        uri = f"{Path(path).resolve().as_uri()}?mode=ro"
+        conn = sqlite3.connect(uri, uri=True)
+    except (sqlite3.Error, ValueError):
         return False
     try:
         row = conn.execute(
@@ -72,8 +75,18 @@ class ChunkStore:
             self.set_meta("dim", str(dim))
 
     def search(
-        self, query_vec: dict[int, float], k: int = 5, *, dim: int | None = None
+        self,
+        query_vec: dict[int, float],
+        k: int = 5,
+        *,
+        dim: int | None = None,
+        min_shared_terms: int = 0,
     ) -> list[tuple[Chunk, float]]:
+        """min_shared_terms — сколько различных терминов запроса должны
+        совпасть с чанком, чтобы он вообще попал в результаты. Одно редкое
+        совпавшее слово — слабое доказательство релевантности (см. answer.py);
+        по умолчанию 0 — фильтр не применяется, ChunkStore сам по себе не
+        диктует политику отказа."""
         self._check_dim(dim)
         query_sql = "SELECT source, page, chunk_index, text, vector FROM chunks"
         rows = self._conn.execute(query_sql).fetchall()
@@ -83,7 +96,9 @@ class ChunkStore:
         scored = []
         for source, page, chunk_index, text, vector_json in rows:
             vector = json.loads(vector_json)
-            # пересекаем по меньшему из двух словарей — обычно это query_vec
+            shared = sum(1 for term in query_vec if str(term) in vector)
+            if shared < min_shared_terms:
+                continue
             score = sum(w * vector.get(str(term), 0.0) for term, w in query_vec.items())
             scored.append((Chunk(text=text, source=source, page=page, index=chunk_index), score))
 

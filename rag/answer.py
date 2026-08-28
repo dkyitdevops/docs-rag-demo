@@ -7,7 +7,8 @@ from rag.chunk import Chunk
 from rag.embeddings import Embedder
 from rag.store import ChunkStore
 
-MIN_SCORE = 0.15
+MIN_SCORE = 0.12
+MIN_SHARED_TERMS = 2  # см. rag/store.py:search — одно совпавшее слово не считается совпадением
 TOP_K = 4
 
 _REFUSAL_TEXT = "В загруженных документах нет уверенного совпадения по этому вопросу."
@@ -42,7 +43,7 @@ def _format_search_only(chunks: list[Chunk]) -> str:
 
 def answer(question: str, store: ChunkStore, embedder: Embedder, llm: LLM | None) -> Answer:
     query_vec = embedder.encode([question])[0]
-    results = store.search(query_vec, k=TOP_K)
+    results = store.search(query_vec, k=TOP_K, min_shared_terms=MIN_SHARED_TERMS)
 
     if not results or results[0][1] < MIN_SCORE:
         # ниже порога — модель вообще не зовём, чтобы не получить уверенно
