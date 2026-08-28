@@ -61,6 +61,7 @@ def _ingest(args: argparse.Namespace) -> int:
     store = ChunkStore(store_path)
     store.add(chunks, vectors, dim=_vector_dim(vectors))
     store.set_meta("embedder", json.dumps(embedder.state()))
+    store.set_meta("embedder_kind", type(embedder).__qualname__)
     store.close()
 
     sources = {chunk.source for chunk in chunks}
@@ -86,6 +87,15 @@ def _ask(args: argparse.Namespace) -> int:
         )
         return 1
     embedder = make_embedder()
+    stored_kind = store.get_meta("embedder_kind")
+    actual_kind = type(embedder).__qualname__
+    if stored_kind is not None and stored_kind != actual_kind:
+        print(
+            f"Индекс собран другим эмбеддером ({stored_kind}), а сейчас настроен "
+            f"{actual_kind} — запустите ingest заново",
+            file=sys.stderr,
+        )
+        return 1
     embedder.load_state(json.loads(meta))
 
     api_key = os.environ.get("ANTHROPIC_API_KEY")
