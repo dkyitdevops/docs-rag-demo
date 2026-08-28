@@ -4,7 +4,7 @@ import pytest
 
 from rag.embeddings import TfidfEmbedder
 from rag.ingest import load_documents
-from rag.store import ChunkStore
+from rag.store import ChunkStore, looks_like_chunk_store
 
 SAMPLE_DOCS = Path(__file__).resolve().parent.parent / "sample_docs"
 
@@ -56,3 +56,13 @@ def test_incompatible_vector_dimension_is_rejected(tmp_path):
 
     with pytest.raises(ValueError):
         store.search({0: 1.0}, dim=999)
+
+
+def test_looks_like_chunk_store_handles_special_characters_in_path(tmp_path):
+    # `?` — служебный символ в sqlite URI; конкатенация строкой вместо
+    # Path.as_uri() ломает разбор пути и попадает не в тот файл (N6)
+    store_path = tmp_path / "отчёт?v2.sqlite3"
+    ChunkStore(store_path).close()
+
+    assert looks_like_chunk_store(store_path)
+    assert not looks_like_chunk_store(tmp_path / "not-there?v2.sqlite3")
