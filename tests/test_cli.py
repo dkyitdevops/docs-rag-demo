@@ -2,6 +2,8 @@
 проверяется прогоном настоящего CLI, а не голословно в README."""
 
 import json
+import subprocess
+import sys
 from hashlib import blake2b
 from pathlib import Path
 
@@ -61,8 +63,8 @@ def test_swapped_embedder_needs_its_own_min_score_calibration(tmp_path, monkeypa
     """MIN_SCORE=0.12 в rag/answer.py откалиброван на скорах TfidfEmbedder —
     это не универсальная константа. С «наивным» эмбеддером (счётчик слов без
     idf-взвешивания и без нормировки к диапазону TfidfEmbedder) отказ на
-    офтопик-вопрос перестаёт срабатывать: refused=False, hash — и Answer
-    возвращает все чанки корпуса как цитаты. Это ожидаемо и задокументировано
+    офтопик-вопрос перестаёт срабатывать: refused=False, и в цитаты идут
+    первые TOP_K чанков корпуса подряд. Это ожидаемо и задокументировано
     (README «Что заменить на боевое»): подстановка реального векторного
     провайдера требует пересчитать MIN_SCORE под его диапазон скоров, а не
     только сменить make_embedder()."""
@@ -127,3 +129,38 @@ def test_ask_refuses_index_built_by_another_tokenizer(tmp_path, monkeypatch, cap
 
     assert rc == 1
     assert "ingest" in capsys.readouterr().err
+
+
+_ENCODE_IN_SUBPROCESS = """
+import json, sys
+sys.path[:0] = [{repo!r}, {tests!r}]
+import test_cli
+print(json.dumps(test_cli.HashingEmbedder().encode([sys.argv[1]])[0]))
+"""
+
+
+def test_swapped_embedder_encodes_identically_in_another_process():
+    """ingest и ask в настоящем CLI — два разных процесса, и подставленный
+    эмбеддер обязан давать одни и те же индексы в обоих, иначе индекс
+    несовместим сам с собой. Внутри одного процесса это выполняется и на
+    встроенном hash(), рандомизированном по PYTHONHASHSEED, — поэтому
+    проверка идёт вторым процессом, как в tests/test_logging.py."""
+    repo = Path(__file__).resolve().parent.parent
+    text = "ежегодный оплачиваемый отпуск"
+
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            _ENCODE_IN_SUBPROCESS.format(repo=str(repo), tests=str(repo / "tests")),
+            text,
+        ],
+        cwd=repo,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert result.returncode == 0, result.stderr
+
+    here = {str(k): v for k, v in HashingEmbedder().encode([text])[0].items()}
+    assert json.loads(result.stdout) == here
