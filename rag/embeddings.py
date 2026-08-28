@@ -38,6 +38,12 @@ import snowballstemmer
 _TOKEN_RE = re.compile(r"\w+", re.UNICODE)
 _stemmer = snowballstemmer.stemmer("russian")
 
+# Отпечаток токенизации. Словарь в state() состоит из того, что вернул
+# _tokenize; поменялись правила — старый индекс с новым запросом несовместим,
+# хотя класс эмбеддера тот же самый и проверка embedder_kind это пропускает.
+# Менять значение при любой правке _tokenize, _STOPWORDS или стеммера.
+TOKENIZER_ID = "ru-snowball-stopword-stems-v1"
+
 # Служебные слова и местоимения без различительной силы для поиска: без
 # фильтра они всё равно попадают в словарь с idf почти как у редкого слова
 # (сглаживание +1 не даёт весу упасть до нуля даже для слова, встречающегося
@@ -71,6 +77,10 @@ _STOPWORD_STEMS = frozenset(_stemmer.stemWords(sorted(_STOPWORDS)))
 def _tokenize(text: str) -> list[str]:
     words = [t for t in _TOKEN_RE.findall(text.lower()) if len(t) > 1]
     return [s for s in _stemmer.stemWords(words) if s not in _STOPWORD_STEMS]
+
+
+class IncompatibleIndexError(Exception):
+    """Сохранённое состояние собрано несовместимой версией эмбеддера."""
 
 
 class Embedder(ABC):
@@ -150,8 +160,18 @@ class TfidfEmbedder(Embedder):
         return vectors
 
     def state(self) -> dict:
-        return {"vocabulary": self.vocabulary, "idf": self.idf.tolist()}
+        return {
+            "tokenizer": TOKENIZER_ID,
+            "vocabulary": self.vocabulary,
+            "idf": self.idf.tolist(),
+        }
 
     def load_state(self, data: dict) -> None:
+        stored = data.get("tokenizer", "без отпечатка")
+        if stored != TOKENIZER_ID:
+            raise IncompatibleIndexError(
+                f"индекс собран другой токенизацией ({stored}), а сейчас "
+                f"{TOKENIZER_ID} — запустите ingest заново"
+            )
         self.vocabulary = data["vocabulary"]
         self.idf = np.array(data["idf"], dtype=np.float64)

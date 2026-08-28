@@ -9,7 +9,7 @@ from pathlib import Path
 from dotenv import load_dotenv
 
 from rag.answer import answer
-from rag.embeddings import Embedder, TfidfEmbedder
+from rag.embeddings import Embedder, IncompatibleIndexError, TfidfEmbedder
 from rag.ingest import IngestError, load_documents
 from rag.llm import AnthropicLLM
 from rag.store import ChunkStore, looks_like_chunk_store
@@ -91,7 +91,11 @@ def _ask(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return 1
-    embedder.load_state(json.loads(meta))
+    try:
+        embedder.load_state(json.loads(meta))
+    except IncompatibleIndexError as e:
+        print(f"Индекс несовместим с текущим кодом: {e}", file=sys.stderr)
+        return 1
 
     api_key = os.environ.get("ANTHROPIC_API_KEY")
     if api_key:

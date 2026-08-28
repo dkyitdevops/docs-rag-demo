@@ -1,11 +1,15 @@
 """Гарантия «смена эмбеддера — одна правка в make_embedder()»
 проверяется прогоном настоящего CLI, а не голословно в README."""
 
+import json
 from hashlib import blake2b
 from pathlib import Path
 
+import pytest
+
 from rag import cli
 from rag.embeddings import Embedder, TfidfEmbedder
+from rag.store import ChunkStore
 
 SAMPLE_DOCS = Path(__file__).resolve().parent.parent / "sample_docs"
 
@@ -88,3 +92,38 @@ def test_ask_refuses_when_store_was_built_with_a_different_embedder(tmp_path, mo
 
     assert rc == 1
     assert "другим эмбеддером" in capsys.readouterr().err
+
+
+def _rewrite_embedder_state(store_path: Path, mutate) -> None:
+    store = ChunkStore(store_path)
+    state = json.loads(store.get_meta("embedder"))
+    mutate(state)
+    store.set_meta("embedder", json.dumps(state))
+    store.close()
+
+
+@pytest.mark.parametrize(
+    "mutate",
+    [
+        pytest.param(lambda s: s.pop("tokenizer"), id="без отпечатка токенизатора"),
+        pytest.param(lambda s: s.update(tokenizer="ru-plain-v0"), id="чужой токенизатор"),
+    ],
+)
+def test_ask_refuses_index_built_by_another_tokenizer(tmp_path, monkeypatch, capsys, mutate):
+    """Индекс, собранный прошлой версией кода, отличается от текущего не
+    классом эмбеддера, а токенизацией: словарь там из полных словоформ, а
+    запрос теперь стеммится. Проверки embedder_kind на это не хватает —
+    класс тот же самый, и без отпечатка токенизатора ask молча ищет по
+    несовместимым векторам и отвечает «нет уверенного совпадения» с кодом 0,
+    то есть выглядит как честный отказ."""
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    store_path = tmp_path / "store.sqlite3"
+    assert cli.main(["ingest", str(SAMPLE_DOCS), "--store", str(store_path)]) == 0
+    capsys.readouterr()
+
+    _rewrite_embedder_state(store_path, mutate)
+
+    rc = cli.main(["ask", "Сколько дней составляет ежегодный отпуск?", "--store", str(store_path)])
+
+    assert rc == 1
+    assert "ingest" in capsys.readouterr().err
