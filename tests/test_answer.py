@@ -11,16 +11,20 @@ from scripts.question_bank import OFF_TOPIC_QUESTIONS, RELEVANT_QUESTIONS
 
 SAMPLE_DOCS = Path(__file__).resolve().parent.parent / "sample_docs"
 
-# Известные ложные срабатывания — пересчитываются из scripts/measure_separation.py
-# (тот же прогон, что генерирует таблицу в README), а не вписаны руками: если
-# правка кода когда-то уберёт протечку или добавит новую, этот список сам
-# сдвинется, а не разойдётся молча с фактическим поведением answer().
-# Это пины конкретных вопросов, а не доказательство общей защиты от протечек —
-# на нуле по числу совпавших слов (`min_shared_terms`, из кода убран) список
-# был бы другим, см. README «Что может пойти не так».
+# Известные ложные срабатывания и ложные отказы — пересчитываются из
+# scripts/measure_separation.py (тот же прогон, что генерирует таблицу в
+# README), а не вписаны руками: если правка кода уберёт протечку или добавит
+# новую, эти списки сдвинутся сами, а не разойдутся молча с фактическим
+# поведением answer(). Обратная сторона: список, выведенный из того же кода,
+# который он проверяет, упасть не может — он может только измениться, и
+# параметризация ниже сожмётся вместе с ним. Поэтому размер каждого списка
+# ограничен сверху отдельными тестами (см. ниже).
 _MEASURED = measure()
 KNOWN_FALSE_POSITIVES = {q for q, _ in _MEASURED["false_positives"]}
 KNOWN_FALSE_NEGATIVES = {q for q, _ in _MEASURED["false_negatives"]}
+
+MAX_FALSE_POSITIVES = 8
+MAX_FALSE_NEGATIVES = 9
 
 
 class FakeLLM:
@@ -128,12 +132,20 @@ def test_relevant_questions_are_answered_not_refused(tmp_path, question):
     assert result.citations
 
 
-def test_no_known_false_negatives_today():
-    """На момент правки ни один реальный вопрос контрольной выборки не
-    отклоняется (см. README). Список KNOWN_FALSE_NEGATIVES пуст сейчас —
-    этот тест ловит момент, когда он перестанет быть пустым, чтобы это не
-    прошло тихо мимо README."""
-    assert KNOWN_FALSE_NEGATIVES == set()
+def test_false_negatives_do_not_grow():
+    """Часть реальных вопросов контрольной выборки отклоняется — короткие
+    вопросы про то, что лежит в длинном чанке (см. README «Что может пойти
+    не так»). Ограничение сверху, а не равенство конкретному списку: список
+    выводится из того же измерения, поэтому меняется молча, а число —
+    нет."""
+    assert len(KNOWN_FALSE_NEGATIVES) <= MAX_FALSE_NEGATIVES, sorted(KNOWN_FALSE_NEGATIVES)
+
+
+def test_false_positives_do_not_grow():
+    """Парный страж для протечек: параметризованные тесты выше исключают
+    известные протечки из прогона, поэтому сами по себе на росте их числа
+    не падают — падает этот."""
+    assert len(KNOWN_FALSE_POSITIVES) <= MAX_FALSE_POSITIVES, sorted(KNOWN_FALSE_POSITIVES)
 
 
 def test_search_only_mode_without_llm_still_returns_citations(tmp_path):

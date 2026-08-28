@@ -8,9 +8,11 @@
 заново и падает, если содержимое README разошлось с фактом.
 
 Запуск:
-    .venv/bin/python -m scripts.measure_separation
+    .venv/bin/python -m scripts.measure_separation           # напечатать
+    .venv/bin/python -m scripts.measure_separation --write   # вписать в README
 """
 
+import argparse
 from pathlib import Path
 
 from rag.answer import MIN_SCORE, TOP_K
@@ -20,6 +22,7 @@ from rag.store import ChunkStore
 from scripts.question_bank import OFF_TOPIC_QUESTIONS, RELEVANT_QUESTIONS
 
 SAMPLE_DOCS = Path(__file__).resolve().parent.parent / "sample_docs"
+README = Path(__file__).resolve().parent.parent / "README.md"
 
 START_MARKER = "<!-- CALIBRATION:START -->"
 END_MARKER = "<!-- CALIBRATION:END -->"
@@ -80,9 +83,9 @@ def render_markdown(data: dict) -> str:
 
     lines = [
         START_MARKER,
-        "Контрольная выборка: `scripts/question_bank.py`"
-        f" ({data['off_topic_total']} офтопик-вопросов,"
-        f" {data['relevant_total']} реальных по `sample_docs/`)."
+        "Контрольная выборка: `scripts/question_bank.py` —"
+        f" офтопик {data['off_topic_total']},"
+        f" реальных по `sample_docs/` {data['relevant_total']}."
         f" Порог `MIN_SCORE = {data['min_score']}`.",
         "",
         "| | Значение |",
@@ -122,8 +125,37 @@ def render_markdown(data: dict) -> str:
     return "\n".join(lines)
 
 
-def main() -> None:
-    print(render_markdown(measure()))
+def write_readme(block: str) -> bool:
+    """Заменяет блок между маркерами в README. Возвращает True, если файл
+    изменился. Ручной шаг «скопируй вывод в README» — единственное место,
+    где число может разойтись с фактом, поэтому его здесь и нет."""
+    text = README.read_text()
+    start = text.index(START_MARKER)
+    end = text.index(END_MARKER) + len(END_MARKER)
+    updated = text[:start] + block + text[end:]
+    if updated == text:
+        return False
+    README.write_text(updated)
+    return True
+
+
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(prog="python -m scripts.measure_separation")
+    parser.add_argument(
+        "--write",
+        action="store_true",
+        help="вписать блок в README между маркерами вместо печати в stdout",
+    )
+    args = parser.parse_args(argv)
+
+    block = render_markdown(measure())
+    if not args.write:
+        print(block)
+        return
+    if write_readme(block):
+        print(f"README обновлён: {README}")
+    else:
+        print("README уже совпадает с измерением")
 
 
 if __name__ == "__main__":
