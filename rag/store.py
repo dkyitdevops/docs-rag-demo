@@ -53,7 +53,9 @@ def looks_like_chunk_store(path: Path) -> bool:
 
 
 class ChunkStore:
-    def __init__(self, path: Path) -> None:
+    def __init__(self, path: Path | str) -> None:
+        # str — ради ":memory:", который sqlite3 понимает как «база в памяти»
+        # (Path(":memory:") создал бы файл с таким именем)
         self._conn = sqlite3.connect(path)
         self._conn.executescript(_SCHEMA)
         self._conn.commit()
