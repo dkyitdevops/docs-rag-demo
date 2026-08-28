@@ -1,0 +1,18 @@
+[project]
+name = "docs-rag-demo"
+version = "0.1.0"
+description = "Демо: RAG-конвейер по документам с поиском без сети и отказом вместо выдумки"
+requires-python = ">=3.12"
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+
+[tool.pytest.ini_options]
+addopts = "-m \"not live\""
+markers = [
+    "live: тест ходит в реальный Anthropic API, по умолчанию исключён",
+]
