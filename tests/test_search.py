@@ -60,7 +60,7 @@ def test_incompatible_vector_dimension_is_rejected(tmp_path):
 
 def test_looks_like_chunk_store_handles_special_characters_in_path(tmp_path):
     # `?` — служебный символ в sqlite URI; конкатенация строкой вместо
-    # Path.as_uri() ломает разбор пути и попадает не в тот файл (N6)
+    # Path.as_uri() ломает разбор пути и попадает не в тот файл
     store_path = tmp_path / "отчёт?v2.sqlite3"
     ChunkStore(store_path).close()
 
