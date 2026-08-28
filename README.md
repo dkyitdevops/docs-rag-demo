@@ -152,6 +152,7 @@ def answer(question, store, embedder, llm):
 
 ```bash
 python3 -m venv .venv
+.venv/bin/pip install --upgrade pip  # старый bootstrap-pip в venv сам по себе с CVE
 .venv/bin/pip install -r requirements.txt
 .venv/bin/python -m rag ingest ./sample_docs
 .venv/bin/python -m rag ask "Сколько дней составляет ежегодный отпуск?"
