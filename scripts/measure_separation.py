@@ -1,0 +1,130 @@
+"""Генератор калибровочной таблицы для README.
+
+Прогоняет контрольную выборку (`scripts/question_bank.py`) через реальный
+поиск (`TfidfEmbedder` + `ChunkStore`, тот же путь, что использует `answer()`)
+и печатает markdown-блок с фактическими числами. README не хранит числа
+руками — между маркерами `<!-- CALIBRATION:START -->` / `<!-- CALIBRATION:END -->`
+лежит вывод этого скрипта, а `tests/test_readme_numbers.py` перегоняет его
+заново и падает, если содержимое README разошлось с фактом.
+
+Запуск:
+    .venv/bin/python -m scripts.measure_separation
+"""
+
+from pathlib import Path
+
+from rag.answer import MIN_SCORE, TOP_K
+from rag.embeddings import TfidfEmbedder
+from rag.ingest import load_documents
+from rag.store import ChunkStore
+from scripts.question_bank import OFF_TOPIC_QUESTIONS, RELEVANT_QUESTIONS
+
+SAMPLE_DOCS = Path(__file__).resolve().parent.parent / "sample_docs"
+
+START_MARKER = "<!-- CALIBRATION:START -->"
+END_MARKER = "<!-- CALIBRATION:END -->"
+
+
+def _build_index():
+    chunks = load_documents(SAMPLE_DOCS)
+    embedder = TfidfEmbedder()
+    texts = [c.text for c in chunks]
+    embedder.fit(texts)
+    vectors = embedder.encode(texts)
+    store = ChunkStore(":memory:")
+    store.add(chunks, vectors)
+    return store, embedder
+
+
+def _score(store, embedder, question: str) -> float:
+    query_vec = embedder.encode([question])[0]
+    results = store.search(query_vec, k=TOP_K)
+    return results[0][1] if results else 0.0
+
+
+def measure() -> dict:
+    store, embedder = _build_index()
+
+    off_topic = sorted(
+        ((q, _score(store, embedder, q)) for q in OFF_TOPIC_QUESTIONS),
+        key=lambda pair: pair[1],
+        reverse=True,
+    )
+    relevant = sorted(
+        ((q, _score(store, embedder, q)) for q in RELEVANT_QUESTIONS),
+        key=lambda pair: pair[1],
+    )
+
+    false_positives = [(q, s) for q, s in off_topic if s >= MIN_SCORE]
+    false_negatives = [(q, s) for q, s in relevant if s < MIN_SCORE]
+
+    return {
+        "min_score": MIN_SCORE,
+        "off_topic_total": len(off_topic),
+        "relevant_total": len(relevant),
+        "max_off_topic_score": off_topic[0][1] if off_topic else 0.0,
+        "min_relevant_score": relevant[0][1] if relevant else 0.0,
+        "false_positives": false_positives,
+        "false_negatives": false_negatives,
+    }
+
+
+def render_markdown(data: dict) -> str:
+    correct = (
+        data["off_topic_total"]
+        + data["relevant_total"]
+        - len(data["false_positives"])
+        - len(data["false_negatives"])
+    )
+    total = data["off_topic_total"] + data["relevant_total"]
+
+    lines = [
+        START_MARKER,
+        "Контрольная выборка: `scripts/question_bank.py`"
+        f" ({data['off_topic_total']} офтопик-вопросов,"
+        f" {data['relevant_total']} реальных по `sample_docs/`)."
+        f" Порог `MIN_SCORE = {data['min_score']}`.",
+        "",
+        "| | Значение |",
+        "|---|---|",
+        f"| Классифицировано верно | {correct} из {total} |",
+        f"| Офтопик выше порога (ложных срабатываний) |"
+        f" {len(data['false_positives'])} из {data['off_topic_total']} |",
+        f"| Реальных вопросов отклонено (ложных отказов) |"
+        f" {len(data['false_negatives'])} из {data['relevant_total']} |",
+        f"| Максимум скора офтопика | {data['max_off_topic_score']:.4f} |",
+        f"| Минимум скора реального вопроса | {data['min_relevant_score']:.4f} |",
+        "",
+    ]
+
+    if data["false_positives"]:
+        lines.append("Офтопик-вопросы, прошедшие порог (лексически совпали с корпусом словами,"
+                      " не смыслом — см. «Важно про поиск»):")
+        lines.append("")
+        for q, s in data["false_positives"]:
+            lines.append(f"- `{s:.4f}` «{q}»")
+        lines.append("")
+    else:
+        lines.append("Ни один офтопик-вопрос порог не прошёл.")
+        lines.append("")
+
+    if data["false_negatives"]:
+        lines.append("Реальные вопросы, отклонённые вместо ответа:")
+        lines.append("")
+        for q, s in data["false_negatives"]:
+            lines.append(f"- `{s:.4f}` «{q}»")
+        lines.append("")
+    else:
+        lines.append("Ни один реальный вопрос по корпусу не отклонён.")
+        lines.append("")
+
+    lines.append(END_MARKER)
+    return "\n".join(lines)
+
+
+def main() -> None:
+    print(render_markdown(measure()))
+
+
+if __name__ == "__main__":
+    main()
