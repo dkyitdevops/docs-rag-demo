@@ -47,6 +47,7 @@ def test_readme_prose_numbers_hold():
     assert round(idf["филиал"], 2) == 2.39
     assert round(idf["год"], 2) == 1.47
     assert idf["филиал"] == embedder.idf.max()  # «термин с максимальным idf»
+    assert round(embedder.idf.min(), 2) == 1.47  # «диапазон idf между 1.47 и 2.39»
 
     lengths = {
         (chunk.source, chunk.index): len(_tokenize(chunk.text))
