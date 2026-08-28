@@ -15,10 +15,16 @@ answer) работает с эмбеддером только через это�
 
 encode() возвращает разрежённое представление — список словарей
 {индекс_термина: вес} — а не плотную матрицу (тексты × словарь). На большом
-документе размер словаря может быть десятками тысяч терминов, и плотная
-матрица такого размера на каждый чанк утекает по памяти на ровном месте;
+документе словарь может быть десятками тысяч терминов, и плотная матрица
+такого размера на каждый чанк утекает по памяти на ровном месте;
 разрежённое представление занимает памяти ровно по числу уникальных слов
 в каждом конкретном тексте.
+
+Стемминг (snowballstemmer, чистый Python, офлайн) сворачивает падежные формы
+одного слова («квартал»/«квартала»/«квартале») к общему стеблю — без него
+поиск по русскому не работает в принципе: словарь корпуса содержит одну
+случайную форму слова, а не все, и вопрос почти никогда не использует ровно
+ту же форму, что документ.
 """
 
 import math
@@ -27,14 +33,17 @@ from abc import ABC, abstractmethod
 from collections import Counter
 
 import numpy as np
+import snowballstemmer
 
 _TOKEN_RE = re.compile(r"\w+", re.UNICODE)
+_stemmer = snowballstemmer.stemmer("russian")
 
 # Служебные слова и местоимения без различительной силы для поиска: без
 # фильтра они всё равно попадают в словарь с idf почти как у редкого слова
 # (сглаживание +1 не даёт весу упасть до нуля даже для слова, встречающегося
 # в каждом документе), и один такой предлог в вопросе может набрать скор
-# выше MIN_SCORE на документе, где он просто часто встречается.
+# выше MIN_SCORE на документе, где он просто часто встречается. Фильтруются
+# до стемминга — список из полных словоформ, не стеблей.
 _STOPWORDS = {
     "и", "в", "во", "не", "что", "он", "на", "я", "с", "со", "как", "а", "то",
     "все", "она", "так", "его", "но", "да", "ты", "к", "у", "же", "вы", "за",
@@ -53,7 +62,8 @@ _STOPWORDS = {
 
 
 def _tokenize(text: str) -> list[str]:
-    return [t for t in _TOKEN_RE.findall(text.lower()) if len(t) > 1 and t not in _STOPWORDS]
+    words = [t for t in _TOKEN_RE.findall(text.lower()) if len(t) > 1 and t not in _STOPWORDS]
+    return _stemmer.stemWords(words)
 
 
 class Embedder(ABC):
@@ -94,20 +104,39 @@ class TfidfEmbedder(Embedder):
             dtype=np.float64,
         )
 
+    def _oov_idf(self) -> float:
+        # незнакомое слово по определению не встречается в корпусе ни разу —
+        # это MAX редкость, а не отсутствие сигнала. Используется только
+        # для нормы вектора запроса (см. encode) — под него нет измерения,
+        # он никогда не попадает ни в один чанк.
+        return float(self.idf.max()) + 1.0 if self.idf.size else 1.0
+
     def encode(self, texts: list[str]) -> list[dict[int, float]]:
+        oov_idf = self._oov_idf()
         vectors: list[dict[int, float]] = []
         for text in texts:
             counts = Counter(_tokenize(text))
-            pairs = [(self.vocabulary[t], c) for t, c in counts.items() if t in self.vocabulary]
-            if not pairs:
+            total = sum(counts.values())
+            if total == 0:
                 vectors.append({})
                 continue
 
-            indices = np.array([i for i, _ in pairs], dtype=np.int64)
-            raw = np.array([c for _, c in pairs], dtype=np.float64)
-            tf = raw / raw.sum()
-            weighted = tf * self.idf[indices]
-            norm = np.linalg.norm(weighted)
+            known = [(self.vocabulary[t], c) for t, c in counts.items() if t in self.vocabulary]
+            oov_count = sum(c for t, c in counts.items() if t not in self.vocabulary)
+
+            indices = np.array([i for i, _ in known], dtype=np.int64)
+            raw = np.array([c for _, c in known], dtype=np.float64)
+            tf = raw / total
+            weighted = tf * self.idf[indices] if indices.size else np.zeros(0)
+
+            # незнакомые слова не совпадают ни с одним чанком (для них нет
+            # измерения), но обязаны увеличивать норму запроса — иначе вопрос
+            # про другую сущность («Газпром», «США») теряет только часть,
+            # которая всё равно ни с чем не пересекается, и оценивается так,
+            # будто неизвестной части вообще не было
+            oov_weight = (oov_count / total) * oov_idf if oov_count else 0.0
+
+            norm = math.sqrt(float(np.dot(weighted, weighted)) + oov_weight * oov_weight)
             if norm > 0:
                 weighted = weighted / norm
             vectors.append(dict(zip(indices.tolist(), weighted.tolist(), strict=True)))
