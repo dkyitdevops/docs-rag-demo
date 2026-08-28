@@ -2,7 +2,7 @@
 
 from anthropic import Anthropic
 
-MODEL = "claude-sonnet-4-5"
+MODEL = "claude-sonnet-5"
 
 _PROMPT = (
     "Ответь на вопрос только на основании контекста ниже, коротко и по-русски. "
