@@ -3,10 +3,21 @@
 TfidfEmbedder — лексический поиск (совпадение слов, взвешенное по редкости),
 а не семантические вектора: он не понимает синонимов и смысла, только буквы.
 Реализация ниже нужна, чтобы демо работало полностью офлайн и без ключей.
-Протокол Embedder позволяет заменить её на векторного провайдера (OpenAI,
-Voyage, локальную модель) одной правкой в cli.py — остальной код (store,
-answer) с эмбеддером работает только через fit/encode и не знает, что за
-ними стоит.
+Протокол Embedder — единственная точка контракта: fit/encode для поиска,
+state/load_state для персистентности между процессами (ingest пишет в
+ChunkStore, ask читает оттуда же). У state/load_state есть пустая реализация
+по умолчанию — эмбеддер без локального состояния (например, вызывающий
+внешний API по стабильному идентификатору модели) может её не переопределять.
+Заменить TfidfEmbedder на векторного провайдера (OpenAI, Voyage, локальную
+модель) — одна правка: rag/cli.py:make_embedder(). Остальной код (store,
+answer) работает с эмбеддером только через этот протокол.
+
+encode() возвращает разрежённое представление — список словарей
+{индекс_термина: вес} — а не плотную матрицу (тексты × словарь). На большом
+документе размер словаря может быть десятками тысяч терминов, и плотная
+матрица такого размера на каждый чанк утекает по памяти на ровном месте;
+разрежённое представление занимает памяти ровно по числу уникальных слов
+в каждом конкретном тексте.
 """
 
 import math
@@ -18,17 +29,45 @@ import numpy as np
 
 _TOKEN_RE = re.compile(r"\w+", re.UNICODE)
 
+# Служебные слова и местоимения без различительной силы для поиска: без
+# фильтра они всё равно попадают в словарь с idf почти как у редкого слова
+# (сглаживание +1 не даёт весу упасть до нуля даже для слова, встречающегося
+# в каждом документе), и один такой предлог в вопросе может набрать скор
+# выше MIN_SCORE на документе, где он просто часто встречается.
+_STOPWORDS = {
+    "и", "в", "во", "не", "что", "он", "на", "я", "с", "со", "как", "а", "то",
+    "все", "она", "так", "его", "но", "да", "ты", "к", "у", "же", "вы", "за",
+    "бы", "по", "только", "ее", "её", "мне", "было", "вот", "от", "меня",
+    "еще", "ещё", "нет", "о", "из", "ему", "теперь", "когда", "даже", "ну",
+    "вдруг", "ли", "если", "уже", "или", "быть", "был", "него", "до", "вас",
+    "нибудь", "опять", "уж", "вам", "сказал", "ведь", "там", "потом", "себя",
+    "ничего", "ей", "может", "они", "тут", "где", "есть", "надо", "ней",
+    "для", "мы", "тебя", "их", "чем", "была", "сам", "чтоб", "без", "будто",
+    "чего", "раз", "тоже", "себе", "под", "будет", "ж", "тогда", "кто",
+    "этот", "того", "потому", "этого", "какой", "какая", "какое", "какие",
+    "совсем", "ним", "здесь", "этом", "один", "почти", "мой", "тем", "чтобы",
+    "кажется", "сейчас", "были", "куда", "зачем", "всех",
+    "никогда", "можно", "при", "об", "это", "эти", "эта", "этой",
+}
+
 
 def _tokenize(text: str) -> list[str]:
-    return _TOKEN_RE.findall(text.lower())
+    return [t for t in _TOKEN_RE.findall(text.lower()) if len(t) > 1 and t not in _STOPWORDS]
 
 
 class Embedder(Protocol):
     def fit(self, corpus: list[str]) -> None: ...
-    def encode(self, texts: list[str]) -> np.ndarray: ...
+    def encode(self, texts: list[str]) -> list[dict[int, float]]: ...
+
+    def state(self) -> dict:
+        """Состояние для сохранения в ChunkStore между процессами."""
+        return {}
+
+    def load_state(self, data: dict) -> None:
+        """Восстановление состояния, сохранённого state()."""
 
 
-class TfidfEmbedder:
+class TfidfEmbedder(Embedder):
     """tf-idf на numpy: без сети, без внешних моделей."""
 
     def __init__(self) -> None:
@@ -51,31 +90,28 @@ class TfidfEmbedder:
             dtype=np.float64,
         )
 
-    def encode(self, texts: list[str]) -> np.ndarray:
-        dim = len(self.vocabulary)
-        matrix = np.zeros((len(texts), dim), dtype=np.float64)
-        for row, text in enumerate(texts):
+    def encode(self, texts: list[str]) -> list[dict[int, float]]:
+        vectors: list[dict[int, float]] = []
+        for text in texts:
             counts = Counter(_tokenize(text))
-            for token, count in counts.items():
-                col = self.vocabulary.get(token)
-                if col is not None:
-                    matrix[row, col] = count
+            pairs = [(self.vocabulary[t], c) for t, c in counts.items() if t in self.vocabulary]
+            if not pairs:
+                vectors.append({})
+                continue
 
-        totals = matrix.sum(axis=1, keepdims=True)
-        tf = matrix / np.where(totals == 0, 1, totals)
-        weighted = tf * self.idf
-        norms = np.linalg.norm(weighted, axis=1, keepdims=True)
-        normed = weighted / np.where(norms == 0, 1, norms)
-        return normed.astype(np.float32)
+            indices = np.array([i for i, _ in pairs], dtype=np.int64)
+            raw = np.array([c for _, c in pairs], dtype=np.float64)
+            tf = raw / raw.sum()
+            weighted = tf * self.idf[indices]
+            norm = np.linalg.norm(weighted)
+            if norm > 0:
+                weighted = weighted / norm
+            vectors.append(dict(zip(indices.tolist(), weighted.tolist(), strict=True)))
+        return vectors
 
-    def to_dict(self) -> dict:
-        """Сериализация состояния — нужна, чтобы `ask` в новом процессе
-        использовал тот же словарь, что был построен на `ingest`."""
+    def state(self) -> dict:
         return {"vocabulary": self.vocabulary, "idf": self.idf.tolist()}
 
-    @classmethod
-    def from_dict(cls, data: dict) -> "TfidfEmbedder":
-        embedder = cls()
-        embedder.vocabulary = data["vocabulary"]
-        embedder.idf = np.array(data["idf"], dtype=np.float64)
-        return embedder
+    def load_state(self, data: dict) -> None:
+        self.vocabulary = data["vocabulary"]
+        self.idf = np.array(data["idf"], dtype=np.float64)
