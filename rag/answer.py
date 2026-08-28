@@ -49,7 +49,10 @@ def answer(question: str, store: ChunkStore, embedder: Embedder, llm: LLM | None
         # звучащий, но выдуманный ответ на вопрос не по корпусу
         return Answer(text=_REFUSAL_TEXT, citations=[], refused=True)
 
-    top_chunks = [chunk for chunk, _score in results]
+    # TOP_K результатов может включать чанки с нулевым или низким скором —
+    # они не совпали с вопросом ни одним словом, просто заполнили k слотов.
+    # В контекст модели и в цитаты идёт только то, что реально прошло порог.
+    top_chunks = [chunk for chunk, score in results if score >= MIN_SCORE]
 
     if llm is None:
         return Answer(text=_format_search_only(top_chunks), citations=top_chunks, refused=False)
